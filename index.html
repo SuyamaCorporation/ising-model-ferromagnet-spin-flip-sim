@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>イジングモデル強磁性スピンシミュレーション</title>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-900 text-white min-h-screen">
+<div class="max-w-3xl mx-auto p-4">
+  <h1 class="text-2xl font-bold text-center text-rose-400 mb-1">イジングモデル 強磁性スピンフリップシミュレーション</h1>
+  <p class="text-center text-gray-400 text-sm mb-4">2次元イジングモデル — Tc≈2.27付近で磁化の相転移を観察</p>
+
+  <!-- 温度スライダー -->
+  <div class="bg-gray-800 rounded-xl p-4 mb-4">
+    <label class="block text-sm font-semibold text-gray-300 mb-2">
+      温度 T = <span id="tempVal" class="text-rose-400 text-xl">2.27</span> J/k<sub>B</sub>
+      <span id="phaseLabel" class="ml-3 text-xs px-2 py-0.5 rounded-full bg-rose-900 text-rose-300">臨界点付近</span>
+    </label>
+    <input type="range" id="tempSlider" min="0.5" max="5.0" value="2.27" step="0.01"
+      class="w-full accent-rose-400" aria-label="温度スライダー" oninput="updateTemp()">
+    <div class="flex justify-between text-xs text-gray-500 mt-1">
+      <span>0.5 (低温・強磁性)</span>
+      <span>Tc≈2.27</span>
+      <span>5.0 (高温・常磁性)</span>
+    </div>
+  </div>
+
+  <!-- コントロール -->
+  <div class="flex gap-3 justify-center mb-4 flex-wrap">
+    <button onclick="resetSim(true)" aria-label="全スピンアップでリセット"
+      class="px-3 py-1.5 bg-blue-600 rounded-lg text-sm font-semibold hover:bg-blue-700 transition">↑ 全上向きリセット</button>
+    <button onclick="resetSim(false)" aria-label="ランダムリセット"
+      class="px-3 py-1.5 bg-gray-600 rounded-lg text-sm font-semibold hover:bg-gray-500 transition">↕ ランダムリセット</button>
+    <button onclick="togglePause()" id="pauseBtn" aria-label="一時停止/再開"
+      class="px-3 py-1.5 bg-rose-600 rounded-lg text-sm font-semibold hover:bg-rose-700 transition">⏸ 一時停止</button>
+    <div>
+      <label class="text-xs text-gray-400">更新速度: <span id="speedVal">中</span></label>
+      <input type="range" id="speedSlider" min="1" max="5" value="3" step="1"
+        class="w-32 accent-rose-400 ml-2" aria-label="更新速度" oninput="updateSpeed()">
+    </div>
+  </div>
+
+  <!-- 統計 -->
+  <div class="grid grid-cols-4 gap-3 mb-4">
+    <div class="bg-gray-800 rounded-xl p-3 text-center">
+      <p class="text-xs text-gray-400">磁化 M</p>
+      <p id="magVal" class="text-xl font-bold text-rose-400">0.00</p>
+    </div>
+    <div class="bg-gray-800 rounded-xl p-3 text-center">
+      <p class="text-xs text-gray-400">|磁化|</p>
+      <p id="absMag" class="text-xl font-bold text-orange-400">0.00</p>
+    </div>
+    <div class="bg-gray-800 rounded-xl p-3 text-center">
+      <p class="text-xs text-gray-400">平均エネルギー</p>
+      <p id="energyVal" class="text-xl font-bold text-blue-400">0.00</p>
+    </div>
+    <div class="bg-gray-800 rounded-xl p-3 text-center">
+      <p class="text-xs text-gray-400">MCステップ</p>
+      <p id="mcSteps" class="text-lg font-bold text-green-400">0</p>
+    </div>
+  </div>
+
+  <!-- 磁化グラフ + Canvas -->
+  <div class="flex gap-4 flex-wrap justify-center">
+    <canvas id="canvas" class="rounded-xl border border-gray-700" style="image-rendering:pixelated;"></canvas>
+    <div class="flex-1 min-w-[180px]">
+      <h3 class="text-sm text-gray-400 mb-1 text-center">磁化 M の時系列</h3>
+      <canvas id="graphCanvas" class="rounded-xl border border-gray-700 w-full" style="max-height:200px;"></canvas>
+    </div>
+  </div>
+</div>
+
+<script>
+const N = 60;
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const gCanvas = document.getElementById('graphCanvas');
+const gCtx = gCanvas.getContext('2d');
+const CS = 8;
+canvas.width = N*CS; canvas.height = N*CS;
+gCanvas.width = 300; gCanvas.height = 200;
+
+let spins = new Int8Array(N*N);
+let T = 2.27, paused = false, mcStep = 0;
+let speedFrames = 5;
+let magHistory = [];
+
+function idx(r,c) { return ((r+N)%N)*N+((c+N)%N); }
+
+function resetSim(allUp) {
+  for(let i=0;i<N*N;i++) spins[i]=allUp?1:(Math.random()<0.5?1:-1);
+  mcStep=0; magHistory=[];
+  render();
+}
+
+function computeEnergy() {
+  let E=0;
+  for(let r=0;r<N;r++) for(let c=0;c<N;c++) {
+    E-=spins[idx(r,c)]*(spins[idx(r+1,c)]+spins[idx(r,c+1)]);
+  }
+  return E/(N*N);
+}
+
+function computeMag() {
+  let m=0;
+  for(let i=0;i<N*N;i++) m+=spins[i];
+  return m/(N*N);
+}
+
+function metropolisStep(nFlips) {
+  for(let k=0;k<nFlips;k++) {
+    const r=Math.floor(Math.random()*N), c=Math.floor(Math.random()*N);
+    const s=spins[idx(r,c)];
+    const neighbors=spins[idx(r-1,c)]+spins[idx(r+1,c)]+spins[idx(r,c-1)]+spins[idx(r,c+1)];
+    const dE=2*s*neighbors;
+    if(dE<=0||Math.random()<Math.exp(-dE/T)) spins[idx(r,c)]=-s;
+  }
+  mcStep++;
+}
+
+function render() {
+  const imgData=ctx.createImageData(canvas.width,canvas.height);
+  for(let r=0;r<N;r++) for(let c=0;c<N;c++) {
+    const v=spins[r*N+c]===1?255:30;
+    for(let dy=0;dy<CS;dy++) for(let dx=0;dx<CS;dx++) {
+      const i=((r*CS+dy)*canvas.width+(c*CS+dx))*4;
+      imgData.data[i]=v; imgData.data[i+1]=v; imgData.data[i+2]=v; imgData.data[i+3]=255;
+    }
+  }
+  ctx.putImageData(imgData,0,0);
+}
+
+function renderGraph() {
+  gCtx.fillStyle='#1f2937'; gCtx.fillRect(0,0,300,200);
+  if(magHistory.length<2) return;
+  // Draw Tc line
+  gCtx.strokeStyle='rgba(248,113,113,0.4)'; gCtx.lineWidth=1;
+  gCtx.setLineDash([4,4]);
+  gCtx.beginPath(); gCtx.moveTo(0,100); gCtx.lineTo(300,100); gCtx.stroke();
+  gCtx.setLineDash([]);
+  // Draw M
+  gCtx.strokeStyle='#f9a8d4'; gCtx.lineWidth=1.5; gCtx.beginPath();
+  const len=Math.min(magHistory.length,300);
+  const data=magHistory.slice(-len);
+  data.forEach((m,i)=>{
+    const x=i/len*300, y=(1-m)*100;
+    if(i===0) gCtx.moveTo(x,y); else gCtx.lineTo(x,y);
+  });
+  gCtx.stroke();
+  gCtx.fillStyle='#9ca3af'; gCtx.font='9px monospace';
+  gCtx.fillText('M=+1',2,12); gCtx.fillText('M=0',2,103); gCtx.fillText('M=-1',2,196);
+}
+
+function updateStats() {
+  const m=computeMag();
+  magHistory.push((m+1)/2); // normalize to 0-1 for graph
+  if(magHistory.length>600) magHistory.shift();
+  document.getElementById('magVal').textContent=m.toFixed(3);
+  document.getElementById('absMag').textContent=Math.abs(m).toFixed(3);
+  document.getElementById('energyVal').textContent=computeEnergy().toFixed(3);
+  document.getElementById('mcSteps').textContent=mcStep;
+}
+
+function updateTemp() {
+  T=parseFloat(document.getElementById('tempSlider').value);
+  document.getElementById('tempVal').textContent=T.toFixed(2);
+  const label=document.getElementById('phaseLabel');
+  if(T<1.5){label.textContent='強磁性（低温）';label.className='ml-3 text-xs px-2 py-0.5 rounded-full bg-blue-900 text-blue-300';}
+  else if(T<2.0){label.textContent='強磁性（中温）';label.className='ml-3 text-xs px-2 py-0.5 rounded-full bg-purple-900 text-purple-300';}
+  else if(T<2.5){label.textContent='臨界点付近';label.className='ml-3 text-xs px-2 py-0.5 rounded-full bg-rose-900 text-rose-300';}
+  else if(T<3.5){label.textContent='常磁性（高温）';label.className='ml-3 text-xs px-2 py-0.5 rounded-full bg-orange-900 text-orange-300';}
+  else{label.textContent='完全ランダム';label.className='ml-3 text-xs px-2 py-0.5 rounded-full bg-gray-700 text-gray-400';}
+}
+
+let frameCount=0;
+function loop() {
+  if(!paused) {
+    const nFlips=N*N*speedFrames;
+    metropolisStep(nFlips);
+    frameCount++;
+    if(frameCount%1===0){ render(); renderGraph(); updateStats(); }
+  }
+  requestAnimationFrame(loop);
+}
+
+function togglePause(){
+  paused=!paused;
+  document.getElementById('pauseBtn').textContent=paused?'▶ 再開':'⏸ 一時停止';
+}
+function updateSpeed(){
+  const v=parseInt(document.getElementById('speedSlider').value);
+  speedFrames=[null,1,3,5,10,20][v];
+  document.getElementById('speedVal').textContent=['','遅','やや遅','中','速','爆速'][v];
+}
+
+resetSim(false);
+loop();
+</script>
+</body>
+</html>
